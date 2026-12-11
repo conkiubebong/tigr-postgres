@@ -1,0 +1,116 @@
+"""Frame parameterized queries for the PostgreSQL v3 frontend protocol."""
+
+def _u16(out: list[int], value: int) -> None:
+    out.append((value >> 8) & 255)
+    out.append(value & 255)
+
+
+def _i32(out: list[int], value: int) -> None:
+    out.append((value >> 24) & 255)
+    out.append((value >> 16) & 255)
+    out.append((value >> 8) & 255)
+    out.append(value & 255)
+
+
+def _text_bytes(data: list[int]) -> bool:
+    for value in data:
+        if value < 1 or value > 255:
+            return False
+    return True
+
+
+class Parameter:
+    """A PostgreSQL text-format value, or SQL NULL."""
+
+    data: list[int]
+    is_null: bool
+
+    def __init__(self, data: list[int], is_null: bool) -> None:
+        """Accept encoded text bytes and a separate null marker."""
+        self.data = data
+        self.is_null = is_null
+
+
+def extended_query(sql: list[int], values: list[Parameter], max_bytes: int) -> list[int]:
+    """Encode an unnamed Parse, Bind, Execute and Sync batch.
+
+    Pass SQL bytes with positional parameters such as $1 and encode values
+    with the connection character encoding. Exceeding the caller's byte
+    limit, invalid text bytes or an invalid parameter count returns [].
+    """
+    out: list[int] = []
+    if max_bytes < 38 or max_bytes > 2147483647 or len(sql) == 0:
+        return out
+    if len(sql) > max_bytes - 37 or len(values) > 65535 or not _text_bytes(sql):
+        return out
+    bind_size: int = 12
+    remaining: int = max_bytes - 37 - len(sql)
+    for value in values:
+        size: int = 0
+        if value.is_null:
+            if len(value.data) != 0:
+                return out
+        else:
+            size = len(value.data)
+        if remaining < 4 or size > remaining - 4:
+            return out
+        if not value.is_null and not _text_bytes(value.data):
+            return out
+        remaining -= size + 4
+        bind_size += size + 4
+
+    out.append(80)
+    _i32(out, len(sql) + 8)
+    out.append(0)
+    for byte in sql:
+        out.append(byte)
+    out.append(0)
+    _u16(out, 0)
+
+    out.append(66)
+    _i32(out, bind_size)
+    _u16(out, 0)
+    _u16(out, 0)
+    _u16(out, len(values))
+    for value in values:
+        if value.is_null:
+            _i32(out, -1)
+        else:
+            _i32(out, len(value.data))
+            for byte in value.data:
+                out.append(byte)
+    _u16(out, 0)
+
+    out.append(69)
+    _i32(out, 9)
+    out.append(0)
+    _i32(out, 0)
+    out.append(83)
+    _i32(out, 4)
+    return out
+
+
+def frame_size(data: list[int], offset: int, max_bytes: int) -> int:
+    """Return a complete PostgreSQL frame size including its type byte.
+
+    Return zero for incomplete input and -1 for an invalid header or limit.
+    The caller owns the buffer and may consume the indicated bytes in place.
+    """
+    if offset < 0 or offset > len(data) or max_bytes < 5 or max_bytes > 2147483647:
+        return -1
+    available: int = len(data) - offset
+    if available < 5:
+        return 0
+    if data[offset] < 1 or data[offset] > 255:
+        return -1
+    size: int = 0
+    for index in range(1, 5):
+        value: int = data[offset + index]
+        if value < 0 or value > 255:
+            return -1
+        size = size * 256 + value
+    if size < 4 or size >= max_bytes:
+        return -1
+    if available <= size:
+        return 0
+    return size + 1
