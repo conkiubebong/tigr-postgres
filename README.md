@@ -1,63 +1,56 @@
 # tigr-postgres
 
-Pure Tigr framing for PostgreSQL's extended query protocol. Encode SQL and its values separately and identify complete incoming frames in a caller-owned buffer.
+Encode PostgreSQL extended queries and identify complete protocol frames in pure Tigr. Implements the PostgreSQL v3 frontend protocol wire format; bring your own TCP connection (e.g. via tigr-net).
 
-## Capabilities
+## Install
 
-Install with `daomai install tigr-postgres`. Imports: `postgres`. No external Tigr packages. Verified targets: Windows x64 and Linux x64. See the [consumer example](#install-and-import).
-
-| Task | Public API | Source owner |
-| --- | --- | --- |
-| Encode an unnamed PostgreSQL Parse, Bind, Execute and Sync batch with text or NULL parameters | `Parameter`, `extended_query` | `postgres.tg` |
-| Find the size of a complete reply frame in a caller-owned byte buffer | `frame_size` | `postgres.tg` |
-
-The caller owns sockets, authentication, session encoding, TLS and row decoding.
-
-## Install and import
-
-```sh
+```
 daomai install tigr-postgres
 ```
 
-The distribution exposes `postgres.tg` as `postgres` and has no runtime module dependencies. Save the example as `app.tg` and run `daomai run app.tg`.
+## Quick start
 
 ```tigr
-from postgres import Parameter, extended_query
+import postgres
 
-# SELECT $1, supplied as bytes in the session's character encoding.
-query: list[int] = [83, 69, 76, 69, 67, 84, 32, 36, 49]
-data: list[int] = [104, 105]
-params: list[Parameter] = [Parameter(data, False)]
-packet: list[int] = extended_query(query, params, 4096)
-print(len(packet))
+# Build a parameterized query frame (Parse + Bind + Execute + Sync)
+sql_bytes: list[int] = "SELECT * FROM users WHERE id = $1".encode_utf8z()[:-1]
+param: postgres.Parameter = postgres.Parameter([ord("4"), ord("2")], False)
+frame = postgres.extended_query(sql_bytes, [param], 65536)
+# Send `frame` over a tigr-net Conn
+
+# Identify complete frames from an incoming buffer
+buf: list[int] = ...  # bytes received from PostgreSQL
+size = postgres.frame_size(buf, 0, 65536)
+if size > 0:
+    # buf[0:size] is a complete frame
+    pass
+elif size == 0:
+    # incomplete — wait for more data
+    pass
+else:
+    # size == -1: invalid header
+    pass
 ```
 
-- `extended_query` encodes unnamed Parse, Bind, Execute and Sync messages using text parameters. Set the null marker and pass an empty value for SQL NULL. An empty list return identifies invalid input or a batch that exceeds the caller's byte budget.
-- `frame_size` returns the size of a complete frame, zero for partial input, or -1 for an invalid header or byte budget. Keep partial data for the next read, and consume complete frames using the returned length.
+## API
 
-This release covers protocol framing. A connection driver still needs SSL, authentication, statement lifecycle and row decoding. The caller supplies the encoding used by the PostgreSQL session. The module performs no network I/O.
+### `extended_query(sql: list[int], values: list[Parameter], max_bytes: int) -> list[int]`
+Encode an unnamed Parse, Bind, Execute and Sync batch for a parameterized query. `sql` is the SQL text as UTF-8 bytes with positional parameters (`$1`, `$2`, ...). `values` are the parameter values in order. Returns the encoded bytes, or an empty list when input exceeds `max_bytes` or is invalid.
 
-```sh
-daomai run --strict --path . tests/protocol.tg
-daomai build tests/protocol.tg --path . --release -o protocol-test
-./protocol-test
-```
+### `frame_size(data: list[int], offset: int, max_bytes: int) -> int`
+Identify a complete PostgreSQL protocol frame starting at `offset` in `data`. Returns the total frame size (including the type byte) when complete, 0 when more data is needed, or -1 for an invalid header or size limit exceeded.
 
-On Windows use `protocol-test.exe` as the build output. Tested on Windows and Linux x64 with DaoMai 0.2.1.
+### `Parameter`
+A PostgreSQL text-format parameter value or SQL NULL. Constructor: `Parameter(data: list[int], is_null: bool)`. For a NULL value pass an empty `data` list and `is_null=True`.
 
-References include the [PostgreSQL message formats](https://www.postgresql.org/docs/current/protocol-message-formats.html), [SQLx](https://github.com/transact-rs/sqlx), and [pgx](https://github.com/jackc/pgx). The source is available under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
-## API reference
+## Platform support
 
-Import each symbol with `from postgres import <name>`.
+| Platform | Status |
+|----------|--------|
+| Windows x64 | ✅ |
+| Linux x64 | ✅ |
+| Android ARM64 | ❌ |
 
-| API | Behavior |
-| --- | --- |
-| `Parameter(data: list[int], is_null: bool)` | Hold one text-format bind value. Set `is_null=True` with `data=[]` for SQL `NULL`, or `is_null=False` with `data=[]` for empty text. |
-| `extended_query(sql, values, max_bytes) -> list[int]` | Encode one unnamed Parse, Bind, Execute and Sync batch. Supply nonempty SQL and positional bind values in the session encoding. SQL and non-null text parameters reject NUL bytes. An invalid input or exhausted byte budget returns `[]`. |
-| `frame_size(data, offset, max_bytes) -> int` | Inspect a frame at a zero-based byte offset. Return the complete length including the type byte, `0` if more bytes are needed, or `-1` if the type byte, encoded length, offset or budget is invalid. The complete length can equal `max_bytes`. |
-
-
-## Module map
-
-See [MODULE_MAP.md](MODULE_MAP.md) for source ownership, public API signatures and import/dependency edges.
-
+## License
+MIT or Apache-2.0 — see LICENSE files.
