@@ -2,6 +2,19 @@
 
 Pure Tigr framing for PostgreSQL's extended query protocol. Encode SQL and its values separately and identify complete incoming frames in a caller-owned buffer.
 
+## Capabilities
+
+Install with `daomai install tigr-postgres`. Imports: `postgres`. No external Tigr packages. Verified targets: Windows x64 and Linux x64. See the [consumer example](#install-and-import).
+
+| Task | Public API | Source owner |
+| --- | --- | --- |
+| Encode an unnamed PostgreSQL Parse, Bind, Execute and Sync batch with text or NULL parameters | `Parameter`, `extended_query` | `postgres.tg` |
+| Find the size of a complete reply frame in a caller-owned byte buffer | `frame_size` | `postgres.tg` |
+
+The caller owns sockets, authentication, session encoding, TLS and row decoding.
+
+## Install and import
+
 ```sh
 daomai install tigr-postgres
 ```
